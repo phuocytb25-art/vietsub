@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Xem video Vietsub</title>
+<style>
+:root{--fs:20px;--bh:110px;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#15171c;color:#eceef2;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:760px;margin:auto;padding:max(8px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+#screen{background:#000;border-radius:12px;overflow:hidden;display:flex;justify-content:center;align-items:center;min-height:170px;position:relative}
+video{display:block;width:100%;max-height:calc(100vh - var(--bh) - 190px);max-height:calc(100dvh - var(--bh) - 190px);min-height:100px}
+#empty{position:absolute;color:#99a;text-align:center;padding:16px}
+#sub{background:#000;color:#fff;border:1px solid #333843;border-radius:12px;margin-top:8px;height:var(--bh);max-height:34vh;overflow-y:auto;display:flex;padding:6px 12px;text-align:center;font-size:var(--fs);line-height:1.4}
+#text{margin:auto;width:100%;white-space:pre-line;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;align-items:center;margin-top:8px}
+button,.btn{min-height:48px;border:0;border-radius:10px;background:#2a2e38;color:#fff;font:600 16px inherit;font-family:inherit;padding:10px 14px;flex:1;text-align:center;cursor:pointer;touch-action:manipulation}
+#play,.main{background:#ffd45c;color:#191500}
+button:disabled{opacity:.4}
+input[type=range]{width:100%;min-height:32px;accent-color:#ffd45c;margin:0}
+.time{font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+textarea{width:100%;height:220px;background:#0b0c0f;color:#fff;border:1px solid #444a57;border-radius:10px;padding:10px;font:16px/1.45 inherit;margin-top:8px}
+h2{font-size:17px;margin:22px 0 0}
+#info,#msg,.note{color:#aab0bd;font-size:14px;overflow-wrap:anywhere;margin:8px 0 0;white-space:pre-line}
+#msg.err{color:#ff9d92}#msg.ok{color:#8fe3a5}
+label.set{display:block;margin-top:10px}
+@media (orientation:landscape) and (max-height:520px){
+ :root{--bh:72px}
+ main{max-width:none}
+ video{max-height:calc(100vh - min(var(--bh),28vh) - 130px);max-height:calc(100dvh - min(var(--bh),28dvh) - 130px)}
+ #screen{min-height:100px}
+ #sub{max-height:28vh;margin-top:4px}
+ .row{margin-top:4px}button{min-height:44px;padding:6px}
+}
+</style>
+</head>
+<body>
+<main>
+ <div id="screen">
+  <video id="v" playsinline webkit-playsinline preload="metadata" disablepictureinpicture disableremoteplayback></video>
+  <div id="empty">Bấm “Chọn video” bên dưới để bắt đầu</div>
+ </div>
+ <div id="sub" aria-live="off"><div id="text"></div></div>
+
+ <div class="row">
+  <span class="time" id="cur">0:00</span>
+  <input type="range" id="seek" min="0" max="0" step="0.01" value="0" aria-label="Tiến trình video" disabled>
+  <span class="time" id="dur">0:00</span>
+ </div>
+ <div class="row">
+  <button data-skip="-10" disabled>−10 giây</button>
+  <button data-skip="-3" disabled>−3 giây</button>
+  <button id="play" disabled>Phát</button>
+  <button data-skip="3" disabled>+3 giây</button>
+  <button data-skip="10" disabled>+10 giây</button>
+ </div>
+
+ <div class="row"><label class="btn main">Chọn video<input type="file" id="vfile" accept="video/*,.mp4,.mov,.m4v,.webm"></label></div>
+ <p id="info">Video chỉ được mở trên máy của bạn, không tải lên đâu cả.</p>
+
+ <h2>Phụ đề Vietsub</h2>
+ <textarea id="srt" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="1&#10;00:00:00,200 --> 00:00:02,500&#10;Câu Vietsub đầu tiên."></textarea>
+ <div class="row">
+  <button id="apply" class="main">Áp dụng phụ đề</button>
+  <label class="btn">Mở file SRT<input type="file" id="sfile"></label>
+  <button id="clear">Xóa</button>
+ </div>
+ <p id="msg" role="status"></p>
+
+ <h2>Hiển thị</h2>
+ <label class="set">Cỡ chữ<input type="range" id="fs" min="14" max="40" value="20"></label>
+ <label class="set">Chiều cao khung Vietsub<input type="range" id="bh" min="60" max="240" value="110"></label>
+</main>
+<script>
+const $=id=>document.getElementById(id), v=$('v');
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,x){try{localStorage.setItem(k,x)}catch(e){}}};
+let cues=[], url=null, dragging=false, raf=0;
+
+const TIME=String.raw`(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})`;
+const ARROW=String.raw`(?:-{1,3}>|[–—−]{1,2}\s?>|→)`;
+const LINE=new RegExp(`^${TIME}\\s*${ARROW}\\s*${TIME}(?:\\s+[XY]\\d.*)?$`);
+const LOOKS=/\d:\d\d.*(>|→)/;
+const sec=(h,m,s,f)=>(+h||0)*3600+ +m*60+ +s+ +f.padEnd(3,'0')/1000;
+
+function parseSRT(raw){
+ const L=raw.replace(/[\uFEFF\u200B\u200E\u200F]/g,'').normalize('NFC').split(/\r\n|\r|\n/).map(x=>x.trim());
+ const out=[],errors=[];
+ const isNum=i=>/^\d+$/.test(L[i]);
+ const nextFilled=i=>{while(i<L.length&&!L[i])i++;return i};
+ const startsCue=i=>LOOKS.test(L[i])||(isNum(i)&&LOOKS.test(L[nextFilled(i+1)]||''));
+ let i=0;
+ while((i=nextFilled(i))<L.length){
+  let num=null;
+  if(isNum(i)&&LOOKS.test(L[nextFilled(i+1)]||'')){num=+L[i];i=nextFilled(i+1)}
+  const at=i+1, m=L[i].match(LINE);
+  if(!m){
+   errors.push(`Dòng ${at}: ${LOOKS.test(L[i])?'sai định dạng thời gian':'không có dòng thời gian đi kèm'} (“${L[i].slice(0,40)}”)`);
+   i++;continue;
+  }
+  const s=sec(...m.slice(1,5)), e=sec(...m.slice(5,9));
+  i=nextFilled(i+1);
+  const text=[];
+  while(i<L.length&&L[i]&&!startsCue(i))text.push(L[i++].replace(/<\/?(i|b|u|font)[^>]*>|\{\\[^}]*\}/gi,''));
+  if([m[2],m[3],m[6],m[7]].some(x=>+x>59))errors.push(`Dòng ${at}: phút hoặc giây lớn hơn 59`);
+  else if(e<=s)errors.push(`Dòng ${at}: giờ kết thúc phải sau giờ bắt đầu`);
+  else if(!text.join('').trim())errors.push(`Dòng ${at}: câu phụ đề bị trống`);
+  else out.push({num:num??out.length+1,s,e,text:text.join('\n')});
+ }
+ out.sort((a,b)=>a.s-b.s);
+ return {cues:out,errors};
+}
+
+function cueAt(t){
+ for(let i=cues.length-1;i>=0;i--) if(t>=cues[i].s&&t<cues[i].e) return cues[i].text;
+ return '';
+}
+const fmt=t=>{if(!isFinite(t))return '0:00';t=Math.floor(t);const h=t/3600|0,m=(t%3600)/60|0,s=String(t%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${s}`:`${m}:${s}`};
+
+// Phụ đề luôn lấy theo currentTime của video
+function sync(){
+ const t=v.currentTime, x=cueAt(t+0.001);
+ if($('text').textContent!==x){$('text').textContent=x;$('sub').scrollTop=0}
+ $('cur').textContent=fmt(t);
+ if(!dragging)$('seek').value=t;
+}
+function loop(){sync();if(!v.paused&&!v.ended)raf=requestAnimationFrame(loop)}
+['timeupdate','seeking','seeked','pause','loadeddata','emptied'].forEach(n=>v.addEventListener(n,sync));
+v.addEventListener('play',()=>{$('play').textContent='Tạm dừng';cancelAnimationFrame(raf);loop()});
+['pause','ended','emptied'].forEach(n=>v.addEventListener(n,()=>$('play').textContent='Phát'));
+
+const controls=on=>document.querySelectorAll('[data-skip],#play,#seek').forEach(b=>b.disabled=!on);
+function toggle(){
+ if(!url)return;
+ if(v.paused)v.play().catch(()=>$('info').textContent='Trình duyệt chưa cho phát. Hãy bấm Phát lần nữa.');
+ else v.pause();
+}
+$('play').onclick=toggle; v.onclick=toggle;
+document.querySelectorAll('[data-skip]').forEach(b=>b.onclick=()=>{v.currentTime=Math.min(Math.max(0,v.currentTime+ +b.dataset.skip),v.duration||0);sync()});
+$('seek').oninput=()=>{dragging=true;v.currentTime=+$('seek').value;sync()};
+$('seek').onchange=()=>{dragging=false};
+
+let name='';
+$('vfile').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ v.pause();if(url)URL.revokeObjectURL(url);
+ url=URL.createObjectURL(f);name=f.name;controls(false);
+ $('info').textContent=`Đang mở ${name}…`;
+ v.src=url+'#t=0.001';v.load();$('empty').hidden=true;
+ e.target.value='';
+};
+v.onloadedmetadata=()=>{controls(true);$('seek').max=v.duration;$('dur').textContent=fmt(v.duration);$('info').textContent=`${name}, dài ${fmt(v.duration)}`;sync()};
+v.onerror=()=>{if(!url)return;controls(false);$('empty').hidden=false;$('empty').textContent='Không phát được video này';$('info').textContent=`Trình duyệt không đọc được “${name}”. Hãy dùng file MP4 (H.264 + AAC).`};
+
+function say(t,c){$('msg').textContent=t;$('msg').className=c}
+function apply(){
+ const raw=$('srt').value;
+ store.set('srt',raw);
+ const r=parseSRT(raw);cues=r.cues;sync();
+ const errs=r.errors.slice(0,5).join('\n')+(r.errors.length>5?`\n…và ${r.errors.length-5} lỗi khác`:'');
+ if(!cues.length)say('Chưa đọc được câu nào. Mỗi câu cần số thứ tự, dòng thời gian (00:00:01,000 --> 00:00:03,000) và nội dung.\n'+errs,'err');
+ else if(r.errors.length)say(`Đã nhận ${cues.length} câu, bỏ qua ${r.errors.length} chỗ lỗi:\n${errs}`,'err');
+ else{
+  const n=cues.filter((c,i)=>i&&c.s<cues[i-1].e).length;
+  say(`Đã nhận ${cues.length} câu phụ đề.`+(n?` Có ${n} câu chồng thời gian, câu bắt đầu sau sẽ được hiện.`:''),'ok');
+ }
+}
+$('apply').onclick=apply;
+let timer;$('srt').oninput=()=>{clearTimeout(timer);timer=setTimeout(apply,700)};
+$('clear').onclick=()=>{clearTimeout(timer);$('srt').value='';cues=[];store.set('srt','');say('','');sync()};
+
+function decode(buf){
+ const b=new Uint8Array(buf);
+ if(b[0]==255&&b[1]==254)return new TextDecoder('utf-16le').decode(b);
+ if(b[0]==254&&b[1]==255)return new TextDecoder('utf-16be').decode(b);
+ try{return new TextDecoder('utf-8',{fatal:true}).decode(b)}
+ catch(e){return new TextDecoder('windows-1258').decode(b)}
+}
+$('sfile').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ const r=new FileReader();
+ r.onload=()=>{$('srt').value=decode(r.result);apply()};
+ r.onerror=()=>say('Không đọc được file này. Hãy thử chọn lại.','err');
+ r.readAsArrayBuffer(f);e.target.value='';
+};
+
+for(const [id,prop] of [['fs','--fs'],['bh','--bh']]){
+ const el=$(id), saved=store.get(id);
+ const set=()=>document.documentElement.style.setProperty(prop,el.value+'px');
+ if(saved){el.value=saved;set()}
+ el.oninput=()=>{set();store.set(id,el.value)};
+}
+const old=store.get('srt');if(old){$('srt').value=old;apply()}
+</script>
+</body>
+</html>
